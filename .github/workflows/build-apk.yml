@@ -27,9 +27,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # GitHub's ubuntu-latest runner already includes Android SDK. Avoid
+      # setup-android's legacy `sdkmanager tools` install request (removed from
+      # current SDK repositories); Gradle/Flutter will resolve required SDK
+      # components using the runner's installed SDK and accepted licenses.
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
