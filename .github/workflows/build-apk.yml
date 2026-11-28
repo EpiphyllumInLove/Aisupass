@@ -1,36 +1,29 @@
-name: Build Android APK
+name: Build Debug APK
 
+# 触发：手动运行，或 push 到 main / master
 on:
-  push:
-  pull_request:
   workflow_dispatch:
+  push:
+    branches: [main, master]
 
 permissions:
   contents: read
 
-concurrency:
-  group: apk-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build-apk:
-    name: Build arm64 APK
+  build-debug-apk:
+    name: flutter build apk --debug
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      # GitHub's ubuntu-latest runner already includes Android SDK. Avoid
-      # setup-android's legacy `sdkmanager tools` install request (removed from
-      # current SDK repositories); Gradle/Flutter will resolve required SDK
-      # components using the runner's installed SDK and accepted licenses.
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -38,27 +31,45 @@ jobs:
           channel: stable
           cache: true
 
-      # pubspec.yaml declares .env as an asset, but the file is intentionally
-      # excluded from Git. API_URL is optional at runtime; set it as a GitHub
-      # Actions secret if this build should include the update/announcement API.
-      - name: Create build-time .env
-        env:
-          API_URL: ${{ secrets.API_URL }}
-        run: printf 'API_URL=%s\n' "$API_URL" > .env
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Install Flutter dependencies
+      - name: Accept Android licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      # pubspec.yaml 把 .env 声明成 asset，缺文件会直接构建失败
+      - name: Create .env
+        run: |
+          if [ -f .env.example ]; then
+            cp .env.example .env
+          else
+            echo "API_URL=" > .env
+          fi
+          cat .env
+
+      # CI 上不需要本地那套 -Xmx8G
+      - name: Tune Gradle memory
+        run: |
+          sed -i "s|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G|" android/gradle.properties
+          grep jvmargs android/gradle.properties
+
+      - name: flutter pub get
         run: flutter pub get
 
-      - name: Generate localizations
+      - name: flutter gen-l10n
         run: flutter gen-l10n
 
-      - name: Build release APK
-        run: flutter build apk --release --target-platform android-arm64
+      # abiFilters 已在 app/build.gradle.kts 锁死为 arm64-v8a
+      - name: Build debug APK
+        run: flutter build apk --debug --target-platform android-arm64
 
-      - name: Upload APK artifact
+      - name: Show output
+        run: ls -lh build/app/outputs/flutter-apk/
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: aisupass-arm64-${{ github.sha }}
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: Aisupass-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
