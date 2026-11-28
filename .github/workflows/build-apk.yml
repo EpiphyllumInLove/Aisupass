@@ -9,11 +9,17 @@ on:
 permissions:
   contents: read
 
-# ubuntu-latest runner 自带 Android SDK，这里直接用它，不再调用
-# android-actions/setup-android —— 该 action 会尝试安装已不存在的 `tools` 包而报错。
+# ubuntu-latest runner 自带 Android SDK，直接用它，不再调用
+# android-actions/setup-android（该 action 会尝试安装已移除的 `tools` 包而失败）。
 env:
   ANDROID_HOME: /usr/local/lib/android/sdk
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+  # 【关键】必须锁 Dart 版本。
+  # .metadata 记录本工程基于 Flutter 3.47.8 / Dart 3.13.7 生成，
+  # pubspec.yaml 写的是 sdk: ^3.13.7，pubspec.lock 也是在这套 SDK 下解析的。
+  # 用 stable 最新（3.50.x → Dart 3.14）会因 flutter_test 把 test_api 钉到
+  # 0.7.14 与 riverpod_generator 的 analyzer <9 约束冲突，pub get 直接失败。
+  FLUTTER_VERSION: 3.47.8
 
 jobs:
   build-debug-apk:
@@ -31,43 +37,39 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Flutter
+      - name: Set up Flutter ${{ env.FLUTTER_VERSION }}
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
-      # 把 runner 预装的 cmdline-tools / platform-tools 加进 PATH，
-      # 然后接受 SDK 许可 —— 之后 AGP 需要的 platform、build-tools、NDK
-      # 都会在构建时自动下载安装（许可已接受即可）。
+      # 把 runner 预装的 cmdline-tools / platform-tools 加进 PATH 并接受许可，
+      # 之后 AGP 需要的 platform / build-tools / NDK / CMake 会在构建时自动安装。
       - name: Accept Android SDK licenses
         shell: bash
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME}"
-          echo "SDK root: ${SDK}"
-          ls "${SDK}" || true
-
           CMDLINE_BIN=$(ls -d "${SDK}"/cmdline-tools/*/bin 2>/dev/null | head -1 || true)
           if [ -z "${CMDLINE_BIN}" ]; then
             echo "::error::未找到 cmdline-tools，runner 镜像可能变了"
             exit 1
           fi
-          echo "cmdline-tools: ${CMDLINE_BIN}"
           echo "${CMDLINE_BIN}" >> "$GITHUB_PATH"
           echo "${SDK}/platform-tools" >> "$GITHUB_PATH"
-
           yes | "${CMDLINE_BIN}/sdkmanager" --licenses > /dev/null 2>&1 || true
           echo "licenses accepted"
+
+      - name: Verify toolchain versions
+        run: |
+          flutter --version
+          dart --version
 
       # pubspec.yaml 把 .env 声明成 asset，缺文件会直接构建失败
       - name: Create .env
         run: |
-          if [ -f .env.example ]; then
-            cp .env.example .env
-          else
-            echo "API_URL=" > .env
-          fi
+          if [ -f .env.example ]; then cp .env.example .env; else echo "API_URL=" > .env; fi
           cat .env
 
       # CI 上不需要本地那套 -Xmx8G
@@ -76,6 +78,7 @@ jobs:
           sed -i "s|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G|" android/gradle.properties
           grep jvmargs android/gradle.properties
 
+      # 锁文件已入库，优先复用（不重新求解依赖，避免解析漂移）
       - name: flutter pub get
         run: flutter pub get
 
